@@ -1,0 +1,56 @@
+# FIFO Phase
+
+[![Tests](https://github.com/mehmetakifcakr/fifo-phase/actions/workflows/test.yml/badge.svg)](https://github.com/mehmetakifcakr/fifo-phase/actions/workflows/test.yml) · [MIT](LICENSE) · Python 3.10+ · Standard library only
+
+**Would your receive buffer still fit the same burst if the reader started two microseconds later?** FIFO Phase replays a CSV of byte arrivals against a periodic reader. It finds the smallest usable queue depth that covers the recording across all integer-microsecond start phases, and reports a phase and timestamp that require that depth.
+
+## Reproduce a two-slot shortfall
+
+Clone this repository and run the following from its root.
+
+```sh
+python3 fifo.py burst.csv --period-us 5 --batch 5 --capacity 3
+```
+
+```text
+phase_zero_slots=3
+required_slots=5 phase_us=2 peak_at_us=7
+spare_slots=-2
+```
+
+This example intentionally exits with **1**. The synthetic [trace](burst.csv) contains five bytes, one at each microsecond from 3 through 7. Each read can remove up to five bytes. The table shows the queue just after arrivals, before any read at the same timestamp.
+
+| Time (µs) | 3 | 4 | 5 | 6 | 7 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Reads at 0, 5, 10, … | 1 | 2 | **3** | 1 | 2 |
+| Reads at 2, 7, 12, … | 1 | 2 | 3 | 4 | **5** |
+
+At phase zero the reader empties the first three bytes at 5 µs. At phase 2 the first read happens before any bytes arrive, and the next happens after the fifth arrival. A three-slot queue falls two slots short. Repeat with `--capacity 5` to get `spare_slots=0` and exit code **0**.
+
+## Check a capture
+
+Export a single receive stream as UTF-8 CSV with header `time_us` and one nonnegative integer timestamp per byte. Keep the original order. Repeated timestamps represent simultaneous arrivals. Use the time the byte becomes available to the reader. The first row is an arrival.
+
+```sh
+python3 fifo.py burst.csv --period-us 5 --batch 5
+```
+
+- `--period-us` is the positive integer interval between reads.
+- `--batch` is the maximum number of bytes drained per read. Unused service expires.
+- `--capacity` is optional. Supply the number of usable byte slots after accounting for any reserved ring-buffer entry.
+
+The simulation uses an unbounded queue and compares its peak with the supplied capacity. A negative `spare_slots` measures the capacity shortfall. It does not count lost bytes. The earliest phase wins a tie, then the earliest peak within that phase. Exit codes are **0** for a completed analysis with adequate or unspecified capacity, **1** for insufficient capacity, and **2** for invalid input.
+
+## Why checking a few phases suffices
+
+For period P and phase φ, reads occur at φ, φ + P, φ + 2P, … with 0 ≤ φ < P. For an arrival at t = qP + r, exactly q + 1 reads precede it if φ < r, and q otherwise. Arrivals take precedence over simultaneous reads. The number of preceding reads changes only at residues t mod P.
+
+Checking phase zero and each distinct residue therefore covers every ordering. Between arrivals the solver skips idle ticks by computing how many reads occurred. With n bytes and k candidate phases, time is O(nk + k log k) and memory is O(n + k). Many distinct residues can make long traces slow.
+
+## Tests and scope
+
+Run `python3 -m unittest -v`. The tests compare against a separate time-step simulation for all 210 ordered four-byte traces on timestamps 0–6 µs, eight periods and three batch sizes. They also cover simultaneous arrivals, long idle gaps, malformed input and capacity limits.
+
+The queue starts empty. This finite model assumes a fixed reader period, constant batch limit, instantaneous reads and integer timing. It excludes scheduling jitter, missed reads, clock drift, initial backlog and unrecorded traffic. Validate real firmware with representative captures and hardware measurements. The tool reads local files and never communicates with hardware.
+
+The implementation, synthetic example and documentation were developed with AI assistance.
