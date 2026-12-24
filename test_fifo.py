@@ -1,5 +1,6 @@
 import io
 import unittest
+from random import Random
 from contextlib import redirect_stderr, redirect_stdout
 from tempfile import TemporaryDirectory
 from itertools import combinations_with_replacement
@@ -30,6 +31,30 @@ class TestFifo(unittest.TestCase):
                     expected = max((reference(trace, period, batch, p) for p in range(period)),
                                    key=lambda case: case[0])
                     self.assertEqual(worst(trace, period, batch), expected)
+
+    def test_smallest_phase_wins_even_if_its_peak_is_later(self):
+        trace = [0, 4, 5, 6, 8, 9, 10, 14, 15, 16, 19, 21, 26,
+                 31, 35, 37, 44, 50, 58, 60, 62, 63, 72, 77, 78]
+        self.assertEqual(reference(trace, 17, 6, 16), (10, 16, 16))
+        self.assertEqual(worst(trace, 17, 6), (10, 2, 19))
+
+    def test_many_residues_against_every_phase(self):
+        rng = Random(1357)
+        for period in (9, 13, 21, 32):
+            for batch in (1, 3, 8, 32):
+                for _ in range(8):
+                    # Include every residue plus repeats, gaps and partial drains.
+                    trace = [r + period * rng.randrange(4) for r in range(period)]
+                    trace.extend(rng.choices(range(4 * period), k=20))
+                    trace.sort()
+                    expected = max((reference(trace, period, batch, p) for p in range(period)),
+                                   key=lambda case: case[0])
+                    self.assertEqual(worst(trace, period, batch), expected)
+                    # Shift by whole periods far beyond floating point precision.
+                    offset = period * 10**24
+                    slots, phase, when = expected
+                    self.assertEqual(worst([t + offset for t in trace], period, batch),
+                                     (slots, phase, when + offset))
 
     def test_gaps_and_ties(self):
         self.assertEqual(worst([0, 10**12, 10**12], 10, 1), (2, 0, 10**12))

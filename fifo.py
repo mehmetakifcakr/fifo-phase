@@ -25,8 +25,7 @@ def _peak(arrivals, period, batch, phase):
     return high, witness
 
 
-def worst(arrivals, period, batch):
-    """Return minimum slots for all phases, earliest worst phase and peak time."""
+def _validated_trace(arrivals, period, batch):
     if any(type(x) is not int or x <= 0 for x in (period, batch)):
         raise ValueError("period and batch must be positive integers")
     arrivals = tuple(arrivals)
@@ -34,15 +33,54 @@ def worst(arrivals, period, batch):
         raise ValueError("expected nonnegative integer arrival times")
     if any(a > b for a, b in zip(arrivals, arrivals[1:])):
         raise ValueError("arrival times must be nondecreasing")
+    return arrivals
 
-    # At arrival t, the number of earlier reads changes at phase t % period.
-    # Between adjacent cuts all arrival/read orderings agree.
-    cuts = sorted({0, *(t % period for t in arrivals)})
-    best = (0, 0, None)
-    for phase in cuts:
-        slots, time = _peak(arrivals, period, batch, phase)
-        if slots > best[0]:
-            best = slots, phase, time
+
+def worst(arrivals, period, batch):
+    """Return minimum slots for all phases, earliest worst phase and peak time."""
+    arrivals = _validated_trace(arrivals, period, batch)
+    residues = {t % period for t in arrivals}
+    high, time = _peak(arrivals, period, batch, 0)
+    best = (high, 0, time)
+    if high == len(arrivals):
+        return best
+
+    # For just a few phases, direct replay avoids building the index.
+    if len(residues) <= 8:
+        for phase in sorted(residues - {0}):
+            slots, time = _peak(arrivals, period, batch, phase)
+            if slots > best[0]:
+                best = (slots, phase, time)
+        return best
+
+    # At arrival j, phase r_j minimizes reads since every earlier arrival.
+    # If an earlier phase ties that peak, phase zero ties it too.
+    # Rank in descending order so a prefix query covers r_i > r_j.
+    rank = {r: i for i, r in enumerate(sorted(residues, reverse=True), 1)}
+    size = len(rank)
+    # Every score is below n. Use n as an exact integer sentinel.
+    tree = [len(arrivals)] * (size + 1)
+    minimum = len(arrivals)
+    for j, time in enumerate(arrivals):
+        cycles, phase = divmod(time, period)
+        score = j - batch * cycles
+        minimum = min(minimum, score)
+
+        # The Fenwick tree stores minima of score_i - batch. A strictly
+        # larger residue saves one read between arrivals i and j.
+        first = minimum
+        i = rank[phase] - 1
+        while i:
+            first = min(first, tree[i])
+            i -= i & -i
+        slots = 1 + score - first
+        if slots > best[0] or (slots == best[0] and phase < best[1]):
+            best = (slots, phase, time)
+
+        i = rank[phase]
+        while i <= size:
+            tree[i] = min(tree[i], score - batch)
+            i += i & -i
     return best
 
 
